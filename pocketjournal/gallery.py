@@ -28,6 +28,7 @@ INTERIOR = {"lined", "dots", "week", "daily", "week_reflection", "month_review",
             "questions", "idea"}
 SAMPLE_NUMBER = 13                           # odd: a right-hand page
 DPI = 200
+OWNED = ("page-*.png", "*-contact-sheet.png", "*-cover.png", "calibration-*.png")
 
 
 def _sample_book(s: Settings) -> tuple:
@@ -59,29 +60,36 @@ def render_page_type(name: str, s: Settings, tmp: Path, out: Path) -> Path:
 
 
 def write_previews(out_dir: Path, s: Settings, recipe_dir: Path = RECIPE_DIR) -> list[Path]:
-    """Replace the PNGs in out_dir with fresh ones; returns what was written."""
+    """Render fresh previews into a temp folder, then swap them in: only this
+    command's own files (OWNED) are replaced, and a failed render changes
+    nothing. Returns what was written."""
     out_dir.mkdir(parents=True, exist_ok=True)
-    for old in out_dir.glob("*.png"):
-        old.unlink()
-    written = []
     with tempfile.TemporaryDirectory() as t:
-        tmp = Path(t)
-        for name in sorted(PAGE_TYPES):
-            if name != "blank":
-                written.append(render_page_type(name, s, tmp, out_dir / f"page-{name}.png"))
-        for name, r in recipes.list_recipes(recipe_dir).items():
-            book = recipes.build_book(r, s, SAMPLE_YEAR if "year" in r.needs else None,
-                                      SAMPLE_MONTH if "month" in r.needs else None)
-            folder = tmp / name
-            books.build_book(book, folder, s)
-            for src, dst in (("preview.png", "contact-sheet"), ("cover.png", "cover")):
-                target = out_dir / f"{name}-{dst}.png"
-                shutil.copy(folder / src, target)
-                written.append(target)
-        first, second = write_calibration(tmp / "calibration", s)
-        for pdf, side in ((first, "front"), (second, "back")):
-            [png] = save_pages(pdf, tmp, f"calibration-{side}", dpi=DPI)
-            target = out_dir / f"calibration-{side}.png"
-            shutil.move(png, target)
-            written.append(target)
+        stage = Path(t) / "stage"
+        stage.mkdir()
+        _render_all(stage, s, recipe_dir, Path(t))
+        for pattern in OWNED:
+            for old in out_dir.glob(pattern):
+                old.unlink()
+        written = []
+        for png in sorted(stage.glob("*.png")):
+            shutil.move(png, out_dir / png.name)
+            written.append(out_dir / png.name)
     return written
+
+
+def _render_all(out_dir: Path, s: Settings, recipe_dir: Path, tmp: Path) -> None:
+    for name in sorted(PAGE_TYPES):
+        if name != "blank":
+            render_page_type(name, s, tmp, out_dir / f"page-{name}.png")
+    for name, r in recipes.list_recipes(recipe_dir).items():
+        book = recipes.build_book(r, s, SAMPLE_YEAR if "year" in r.needs else None,
+                                  SAMPLE_MONTH if "month" in r.needs else None)
+        folder = tmp / name
+        books.build_book(book, folder, s)
+        for src, dst in (("preview.png", "contact-sheet"), ("cover.png", "cover")):
+            shutil.copy(folder / src, out_dir / f"{name}-{dst}.png")
+    first, second = write_calibration(tmp / "calibration", s)
+    for pdf, side in ((first, "front"), (second, "back")):
+        [png] = save_pages(pdf, tmp, f"calibration-{side}", dpi=DPI)
+        shutil.move(png, out_dir / f"calibration-{side}.png")

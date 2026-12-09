@@ -355,7 +355,7 @@ def test_previews_command(tmp_path):
     (out / "stale.png").write_bytes(b"x")
     run_cli(["previews", "--dir", str(out)])
     names = {p.name for p in out.glob("*.png")}
-    assert "stale.png" not in names
+    assert "stale.png" in names          # not ours: never deleted
     from pocketjournal.pagetypes import PAGE_TYPES
     for t in PAGE_TYPES:
         assert t == "blank" or f"page-{t}.png" in names
@@ -656,3 +656,89 @@ def test_cli_monthly_months(tmp_path):
     assert (tmp_path / "monthly-2027-03" / "print-first.pdf").is_file()
     cli.main(["build", "monthly", "--year", "2027", "--all-months", "--out", str(tmp_path)])
     assert len(list(tmp_path.glob("monthly-2027-*"))) == 12
+
+
+# ---- print safety -------------------------------------------------------------
+
+def test_rebuild_removes_stale_signature_files(tmp_path):
+    from dataclasses import replace
+    book = build_book(list_recipes()["lined"], S)
+    build_folder(book, tmp_path, S, signatures=2)
+    (tmp_path / "notes.txt").write_text("mine")
+    result = build_folder(book, tmp_path, S, signatures=1)
+    names = {p.name for p in tmp_path.iterdir()}
+    assert not any(n.startswith("sig") for n in names)
+    assert "print-first.pdf" in names and "notes.txt" in names
+    summary = (tmp_path / "summary.txt").read_text()
+    assert "sig1-" not in summary
+    assert "Files: " + ", ".join(sorted(names - {"notes.txt"})) in summary or \
+        all(n in summary for n in names if n.endswith(".pdf"))
+
+
+def test_rebuild_with_more_signatures_replaces_single(tmp_path):
+    book = build_book(list_recipes()["lined"], S)
+    build_folder(book, tmp_path, S, signatures=1)
+    build_folder(book, tmp_path, S, signatures=2)
+    names = {p.name for p in tmp_path.iterdir()}
+    assert "print-first.pdf" not in names and "sig2-print-second.pdf" in names
+
+
+def test_previews_keeps_foreign_pngs_and_replaces_its_own(tmp_path):
+    out = tmp_path / "pv"
+    out.mkdir()
+    (out / "photo.png").write_bytes(b"x")
+    (out / "page-old.png").write_bytes(b"x")
+    (out / "lined-cover.png").write_bytes(b"x")
+    run_cli(["previews", "--dir", str(out)])
+    names = {p.name for p in out.glob("*.png")}
+    assert "photo.png" in names and "page-old.png" not in names
+    assert (out / "lined-cover.png").stat().st_size > 1
+
+
+def test_failed_previews_leave_folder_alone(tmp_path, monkeypatch):
+    from pocketjournal import gallery
+    out = tmp_path / "pv"
+    out.mkdir()
+    (out / "page-lined.png").write_bytes(b"old")
+    def boom(*a, **k):
+        raise RuntimeError("boom")
+    monkeypatch.setattr(gallery, "write_calibration", boom)
+    with pytest.raises(RuntimeError):
+        gallery.write_previews(out, S)
+    assert (out / "page-lined.png").read_bytes() == b"old"
+
+
+def test_numpy_is_a_dev_dependency():
+    root = Path(__file__).resolve().parent.parent
+    assert "numpy" in (root / "pyproject.toml").read_text()
+
+
+def test_negative_thickness_rejected(capsys):
+    with pytest.raises(SystemExit):
+        run_cli(["calibrate", "--thickness", "-0.1", "--out", "x"])
+    assert "thickness" in capsys.readouterr().err
+
+
+def test_huge_back_offset_rejected(capsys):
+    with pytest.raises(SystemExit):
+        run_cli(["calibrate", "--back-dx", "19", "--out", "x"])
+    assert "back_offset" in capsys.readouterr().err
+    with pytest.raises(SystemExit):
+        run_cli(["previews", "--back-dy", "-50", "--dir", "x"])
+
+
+def test_validate_accepts_small_offsets():
+    from dataclasses import replace
+    replace(S, back_offset_x=-0.4, back_offset_y=0.3).validate()
+
+
+def test_uncalibrated_notice(tmp_path):
+    from pocketjournal.cli import BuildRequest, run
+    from dataclasses import replace
+    lines = []
+    req = BuildRequest(["lined"], None, [], 1, tmp_path)
+    run(req, S, say=lines.append)
+    assert any("back offset is 0 (uncalibrated)" in l for l in lines)
+    lines.clear()
+    run(req, replace(S, back_offset_x=0.2), say=lines.append)
+    assert not any("back offset is 0" in l for l in lines)
