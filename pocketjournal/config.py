@@ -66,9 +66,14 @@ class Settings:
     # ---- Manual duplex alignment -----------------------------------------
     # Added to everything printed on the back side (print-second.pdf).
     # +x moves the back print right, +y moves it up, as seen on the back.
-    # Measure it with the calibration sheet.
+    # Measure it with the calibration sheet (`python -m pocketjournal
+    # calibrate`), then RECORD THE CALIBRATED NUMBERS HERE (or pass
+    # --back-dx / --back-dy for one build). Both 0 means uncalibrated, and
+    # every build says so. Offsets must stay inside the trim zone minus
+    # `offset_limit_margin`; paper_thickness cannot be negative.
     back_offset_x: float = 0.0
     back_offset_y: float = 0.0
+    offset_limit_margin: float = 1.0   # mm kept clear of the trim-zone width
 
     # ---- Derived geometry ---------------------------------------------------
     @property
@@ -87,7 +92,19 @@ class Settings:
     def max_creep(self, sheets: int) -> float:
         return (sheets - 1) * self.paper_thickness
 
+    @property
+    def uncalibrated(self) -> bool:
+        return self.back_offset_x == 0 and self.back_offset_y == 0
+
     def validate(self, sheets: int | None = None) -> None:
+        if self.paper_thickness < 0:
+            raise ValueError("paper_thickness cannot be negative")
+        limit = self.trim_zone - self.offset_limit_margin
+        for name in ("back_offset_x", "back_offset_y"):
+            if abs(getattr(self, name)) > limit:
+                raise ValueError(
+                    f"{name} {getattr(self, name)} mm is beyond the trim zone "
+                    f"minus a margin (+/-{limit:.1f} mm); re-measure the calibration sheet")
         if self.trim_zone < 0:
             raise ValueError("two pages are wider than the sheet")
         if self.page_h > self.sheet_h:

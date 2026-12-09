@@ -56,6 +56,8 @@ def build_folders(req: BuildRequest, s: Settings, recipe_dir: Path = RECIPE_DIR)
 def run(req: BuildRequest, s: Settings, recipe_dir: Path = RECIPE_DIR,
         say: Callable[[str], None] = print) -> list[Path]:
     done = []
+    if s.uncalibrated:
+        say("back offset is 0 (uncalibrated): run `calibrate` and record the numbers in config.py")
     for r, year, month, folder in build_folders(req, s, recipe_dir):
         book = recipes.build_book(r, s, year, month)
         result = books.build_book(book, folder, s, req.signatures)
@@ -232,7 +234,9 @@ def _settings(args) -> Settings:
     changes = {k: v for k, v in (("paper_thickness", args.thickness),
                                  ("back_offset_x", args.back_dx),
                                  ("back_offset_y", args.back_dy)) if v is not None}
-    return replace(DEFAULT, **changes)
+    s = replace(DEFAULT, **changes)
+    s.validate()
+    return s
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -279,6 +283,12 @@ def main(argv=None, ask=None) -> None:
     if ask is None and sys.stdin is not None and sys.stdin.isatty():
         ask = input
 
+    if args.command in ("calibrate", "previews"):
+        try:
+            _settings(args)
+        except ValueError as e:
+            ap.exit(2, f"{ap.prog}: error: {e}\n")
+
     if args.command == "calibrate":
         s, out = _settings(args), (args.out or Path("build")) / "calibration"
         first, second = write_calibration(out, s)
@@ -297,7 +307,7 @@ def main(argv=None, ask=None) -> None:
     try:
         given = _given(args)
         answered = resolve(given, _settings(args), args.recipes, ask)
-    except (UsageError, recipes.RecipeError) as e:
+    except (UsageError, recipes.RecipeError, ValueError) as e:
         ap.exit(2, f"{ap.prog}: error: {e}\n")
     if answered is None:
         print("Nothing built.")

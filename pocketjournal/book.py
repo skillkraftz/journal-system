@@ -54,11 +54,25 @@ def write_pages_pdf(book: Book, path: Path, s: Settings) -> None:
     d.save()
 
 
+OUTPUT_PATTERNS = ("*print-first.pdf", "*print-second.pdf", "sig*-print-*.pdf",
+                   "cover.pdf", "pages.pdf", "preview.png", "cover.png", "summary.txt")
+
+
+def _remove_old_outputs(out_dir: Path) -> None:
+    """Delete this tool's earlier files, so a rebuild with fewer signatures
+    cannot leave a stale print file behind. Anything else is left alone."""
+    for pattern in OUTPUT_PATTERNS:
+        for old in out_dir.glob(pattern):
+            if old.is_file():
+                old.unlink()
+
+
 def build_book(book: Book, out_dir: Path, s: Settings, signatures: int = 1) -> dict:
     s.validate()
     out_dir.mkdir(parents=True, exist_ok=True)
     total = len(book.pages)
     sigs = imposition.impose(total, s, signatures)
+    _remove_old_outputs(out_dir)
 
     def draw_page(d: Draw, n: int, is_right: bool) -> None:
         _draw_spec(d, book.pages[n - 1], is_right, n, total, s, book.page_numbers,
@@ -82,8 +96,12 @@ def build_book(book: Book, out_dir: Path, s: Settings, signatures: int = 1) -> d
     save_pages(out_dir / "cover.pdf", out_dir, "cover", dpi=100)
     (out_dir / "cover-01.png").replace(out_dir / "cover.png")
     files += ["cover.pdf", "pages.pdf", "preview.png", "cover.png"]
+    # list what is really in the folder (only files this tool writes)
+    files = sorted(set(files) | {p.name for p in out_dir.glob("*.pdf")}
+                   | {p.name for p in out_dir.glob("*.png")})
+    files = [f for f in files if (out_dir / f).exists()]
 
-    summary = _summary(book, sigs, s, files)
+    summary = _summary(book, sigs, s, files + ["summary.txt"])
     (out_dir / "summary.txt").write_text(summary)
     return {"dir": out_dir, "signatures": sigs, "files": files, "summary": summary}
 
@@ -99,7 +117,8 @@ def _summary(book: Book, sigs, s: Settings, files) -> str:
         f"fore-edge {s.margin_fore}, gutter {s.margin_gutter} mm; grid {s.grid} mm",
         f"Creep: {s.paper_thickness} mm per sheet "
         f"(max {max(s.max_creep(len(g.sheets)) for g in sigs):.2f} mm)",
-        f"Back offset: x {s.back_offset_x} mm, y {s.back_offset_y} mm",
+        f"Back offset: x {s.back_offset_x} mm, y {s.back_offset_y} mm"
+        + (" (uncalibrated)" if s.uncalibrated else ""),
         "",
         "Files: " + ", ".join(files),
         "",
